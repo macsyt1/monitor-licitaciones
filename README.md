@@ -67,8 +67,10 @@ directamente al proveedor SMTP que configures.
 
 ## 3. Configurar ntfy
 
-**ntfy:** instala la app, suscríbete a un topic y usa ese mismo nombre en
-`NTFY_TOPIC`. El servidor predeterminado es `https://ntfy.sh`. Puedes usar otro
+**ntfy:** instala la app y suscríbete al topic
+`licitaciones-max-c9ea0218e595be3265dec345`. Ya está configurado en el workflow.
+Puedes reemplazarlo con el secret opcional `NTFY_TOPIC`.
+El servidor predeterminado es `https://ntfy.sh`. Puedes usar otro
 servidor HTTPS y un token de acceso con permiso de publicación. En un servidor
 con topics públicos, quien conoce el topic puede leer sus mensajes; usa un
 nombre largo aleatorio o configura acceso privado. No incluyas claves en el
@@ -122,7 +124,7 @@ antes de arrancar. La recuperación diaria es automática desde el checkpoint.
 |---|---|
 | `MP_TICKET` | Ticket personal de ChileCompra |
 | `SUPABASE_SECRET_KEY` | Clave backend secret o service_role |
-| `NTFY_TOPIC` | Topic al que te suscribiste |
+| `NTFY_TOPIC` | Opcional; reemplaza el topic predeterminado |
 | `NTFY_SERVER` | Opcional; si falta usa `https://ntfy.sh` |
 | `NTFY_TOKEN` | Opcional, según el acceso del servidor/topic |
 

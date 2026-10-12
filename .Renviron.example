@@ -4,5 +4,5 @@ SUPABASE_URL=https://ewgprcbxuotbgqrtfegw.supabase.co
 # Preferir sb_secret_...; también admite la antigua service_role (JWT).
 SUPABASE_SECRET_KEY=tu_clave_secreta_backend
 NTFY_SERVER=https://ntfy.sh
-NTFY_TOPIC=un_tema_largo_aleatorio
+NTFY_TOPIC=licitaciones-max-c9ea0218e595be3265dec345
 NTFY_TOKEN=

@@ -36,6 +36,6 @@ jobs:
           SUPABASE_URL: https://ewgprcbxuotbgqrtfegw.supabase.co
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           NTFY_SERVER: ${{ secrets.NTFY_SERVER }}
-          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC || 'licitaciones-max-c9ea0218e595be3265dec345' }}
           NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
         run: Rscript scripts/monitor.R
