@@ -1,8 +1,5 @@
 name: Monitor diario de licitaciones
 on:
-  push:
-    paths:
-      - '.github/workflows/monitor.yml'
   schedule:
     # 07:17 UTC = 03:17/04:17 en Santiago, según horario de verano.
     - cron: '17 7 * * *'
