@@ -1,0 +1,41 @@
+name: Monitor diario de licitaciones
+on:
+  schedule:
+    # 07:17 UTC = 03:17/04:17 en Santiago, según horario de verano.
+    - cron: '17 7 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: monitor-licitaciones
+  cancel-in-progress: false
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: 'release'
+          use-public-rspm: true
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          packages: |
+            any::httr2
+            any::jsonlite
+            any::yaml
+            any::stringi
+            any::curl
+            any::testthat
+      - name: Pruebas locales
+        run: Rscript tests/run.R
+      - name: Consultar y enviar alertas
+        env:
+          MP_TICKET: ${{ secrets.MP_TICKET }}
+          SUPABASE_URL: https://ewgprcbxuotbgqrtfegw.supabase.co
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          NTFY_SERVER: ${{ secrets.NTFY_SERVER }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+        run: Rscript scripts/monitor.R

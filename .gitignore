@@ -1,0 +1,8 @@
+.Renviron
+.env
+.Rhistory
+.RData
+.Rproj.user/
+output/
+renv/library/
+renv/staging/

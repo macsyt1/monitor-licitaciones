@@ -1,0 +1,7 @@
+[
+  {"CodigoExterno":"DEMO-1-LE26","Nombre":"Compra de muebles","Descripcion":"Sillas para oficinas","CodigoEstado":5,"Comprador":{"NombreOrganismo":"AGENCIA DE CALIDAD DE LA EDUCACION","RutUnidad":"61.980.230-6"},"Items":{"Listado":[]}},
+  {"CodigoExterno":"DEMO-2-LE26","Nombre":"Estudio de bienestar","Descripcion":"Análisis estadístico de encuestas y diseño muestral.","CodigoEstado":5,"Comprador":{"NombreOrganismo":"Otro organismo","RutUnidad":"60.000.000-0"},"Items":{"Listado":[]}},
+  {"CodigoExterno":"DEMO-3-LE26","Nombre":"Validación de instrumentos","Descripcion":"Análisis factorial y mejoras metodológicas.","CodigoEstado":5,"Comprador":{"NombreOrganismo":"Universidad pública","RutUnidad":"60.000.000-0"},"Items":{"Listado":[]}},
+  {"CodigoExterno":"DEMO-4-LE26","Nombre":"Compra de computadores","Descripcion":"Equipos para oficinas","CodigoEstado":5,"Comprador":{"NombreOrganismo":"Otro organismo","RutUnidad":"60.000.000-0"},"Items":{"Listado":[]}},
+  {"CodigoExterno":"DEMO-5-LE26","Nombre":"Asesoría técnica","Descripcion":"Servicios especializados","CodigoEstado":5,"Comprador":{"NombreOrganismo":"Otro organismo","RutUnidad":"60.000.000-0"},"Items":{"Listado":[{"NombreProducto":"Consultoría","Descripcion":"Calibración de ítems mediante psicometría"}]}}
+]

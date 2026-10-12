@@ -1,0 +1,42 @@
+timezone: America/Santiago
+agency_ruts: ["61.980.230-6"]
+# Solo como respaldo si la API omite RutUnidad; nunca se busca en la descripción.
+agency_names: ["Agencia de Calidad de la Educación"]
+initial_days: 3
+overlap_days: 2
+# true agrega todas las licitaciones actualmente activas a la primera ejecución.
+bootstrap_active: false
+max_details_per_run: 3000
+max_api_requests_per_run: 8000
+daily_api_budget: 9000
+request_delay_seconds: 0.4
+channels:
+  ntfy: true
+  email: false
+email_batch_size: 30
+themes:
+  estadistica:
+    - '\bestadistic\w*'
+    - '\banalisis\s+(?:de\s+)?datos\b'
+    - '\bprocesamiento\s+(?:de\s+)?datos\b'
+    - '\bmodelos?\s+(?:cuantitativ\w*|multinivel|predictiv\w*)'
+  encuestas:
+    - '\bencuestas?\b'
+    - '\bcuestionarios?\b'
+    - '\blevantamiento\s+(?:de\s+)?(?:datos|informacion)\b'
+  muestreo:
+    - '\bmuestre\w*'
+    - '\bdiseno\s+muestral\b'
+    - '\bmarcos?\s+muestral\w*'
+    - '\bponderadores?\b'
+  psicometria:
+    - '\bpsicometri\w*'
+    - '\bteoria\s+(?:de\s+)?respuesta\s+al\s+item\b'
+    - '\banalisis\s+factorial\b'
+    - '\bvalidacion\s+(?:de\s+)?(?:instrumentos|escalas|pruebas)\b'
+    - '\bcalibracion\s+(?:de\s+)?items?\b'
+  metodologias:
+    - '\bmetodologi\w*'
+    - '\bmetodologic\w*'
+    - '\bdisenos?\s+(?:de\s+)?investigacion\b'
+    - '\bevaluacion\s+(?:de\s+)?impacto\b'

@@ -1,2 +1,225 @@
-# monitor-licitaciones
-Monitor diario de licitaciones de Mercado Público en R, con Supabase y alertas por ntfy.
+# Monitor de licitaciones — R + GitHub Actions + Supabase
+
+Primera versión para Maximiliano Romero. Detecta oportunidades una vez al día,
+guarda su historial en Supabase y envía alertas mediante ntfy. El correo permanece desactivado.
+
+## Qué monitorea
+
+- **Agencia de Calidad de la Educación:** todas las licitaciones que el monitor
+  descubre para el RUT `61.980.230-6`, cualquiera sea el tema. El RUT identifica
+  al comprador, no al proveedor. El nombre exacto sirve de respaldo únicamente
+  si la API omite el RUT.
+- **Todas las instituciones del país:** coincidencias en título, descripción e
+  ítems con estadística/análisis de datos, encuestas, muestreo, psicometría y
+  metodologías. Ignora tildes y mayúsculas. Los patrones son editables.
+- ntfy envía una notificación por licitación. Si no hay novedades, no envía.
+  El módulo de correo queda disponible para una fase posterior, desactivado.
+
+Esto es un filtro por texto; todavía no incorpora IA ni lee archivos PDF de las
+bases. Palabras amplias como «metodología» o «cuestionario» pueden producir
+coincidencias poco relevantes. La alerta explica los temas detectados.
+
+## Archivos principales
+
+| Archivo | Función |
+|---|---|
+| `scripts/monitor.R` | Punto de entrada de la ejecución diaria |
+| `R/monitor.R` | API, filtros, persistencia y notificaciones |
+| `config/monitor.yml` | RUT, temas, canales y límites |
+| `sql/setup.sql` | Dos tablas privadas para Supabase |
+| `.github/workflows/monitor.yml` | Ejecución diaria y manual en GitHub |
+| `.Renviron.example` | Plantilla local para las credenciales |
+| `scripts/demo.R` | Demostración con datos ficticios y sin conexiones |
+| `tests/run.R` | Pruebas locales de filtros y recuperación |
+
+## 1. Probar en tu computador
+
+Necesitas R y puedes abrir `monitor-licitaciones.Rproj` en Positron o RStudio.
+Trabaja desde la carpeta del proyecto. En la consola de R:
+
+```r
+source("scripts/install.R")
+source("scripts/demo.R", encoding = "UTF-8")
+source("tests/run.R", encoding = "UTF-8")
+```
+
+La demostración muestra cinco casos ficticios: una compra de muebles de la
+Agencia, dos estudios relevantes, computadores sin coincidencias y un servicio
+psicométrico identificado solo por sus ítems. No necesita credenciales, no
+escribe en Supabase ni envía mensajes.
+
+## 2. Preparar Supabase
+
+Elige el proyecto que quieras usar, abre **SQL Editor**, pega el contenido de
+`sql/setup.sql` y ejecútalo. Se crean `mp_tenders` y `mp_state`. Sus nombres no
+dependen de otras tablas. RLS está activado; no se conceden permisos a clientes
+anónimos ni a usuarios autenticados. Solo el proceso con clave backend accede.
+
+Copia la URL del proyecto y una clave **secret** (`sb_secret_...`) en la
+configuración privada. También se admite la clave antigua `service_role`.
+Las claves `anon` y `publishable` no sirven para este job. Mantén habilitada la
+Data API y el esquema `public`; el SQL concede los permisos necesarios a
+`service_role`. Si aparece un error de tabla no expuesta, revisa la configuración
+de Data API del proyecto antes de cambiar permisos.
+
+No uses el SMTP de Supabase Auth para estas alertas: el script se conecta
+directamente al proveedor SMTP que configures.
+
+## 3. Configurar ntfy
+
+**ntfy:** instala la app, suscríbete a un topic y usa ese mismo nombre en
+`NTFY_TOPIC`. El servidor predeterminado es `https://ntfy.sh`. Puedes usar otro
+servidor HTTPS y un token de acceso con permiso de publicación. En un servidor
+con topics públicos, quien conoce el topic puede leer sus mensajes; usa un
+nombre largo aleatorio o configura acceso privado. No incluyas claves en el
+nombre ni en el contenido del mensaje.
+
+El correo está desactivado en `config/monitor.yml`; esta instalación no
+necesita credenciales SMTP ni configura envíos de email.
+
+## 4. Primera ejecución real
+
+Obtén un ticket personal desde la página oficial de ChileCompra usando Clave
+Única. La versión distribuida no contiene tickets ni claves reales.
+
+En la consola de R, copia la plantilla y completa el archivo con tus valores:
+
+```r
+file.copy(".Renviron.example", ".Renviron", overwrite = FALSE)
+# Editar .Renviron antes de continuar.
+readRenviron(".Renviron")
+source("R/monitor.R", encoding = "UTF-8")
+run_monitor()
+```
+
+O desde una terminal situada en el proyecto:
+
+```bash
+Rscript scripts/monitor.R
+```
+
+La primera ejecución consulta los últimos **3 días**, incluido el día actual
+en Chile. No descarga automáticamente el historial completo de la Agencia.
+Para incorporar además todas las oportunidades actualmente activas, cambia
+`bootstrap_active: true` **antes de la primera ejecución**; esto puede generar
+muchas consultas y alertas, y los detalles pueden completarse en varios días.
+Las licitaciones ya cerradas presentes en el listado también se informan con su
+estado. «Nueva» significa que el monitor no la había alertado antes.
+
+Para seguir oportunidades abiertas antiguas desde el comienzo, usa la opción
+de bootstrap. Para un historial desde una fecha pasada, amplía `initial_days`
+antes de arrancar. La recuperación diaria es automática desde el checkpoint.
+
+## 5. Configurar GitHub y activar el workflow
+
+1. El proyecto está instalado en el repositorio privado
+   [macsyt1/monitor-licitaciones](https://github.com/macsyt1/monitor-licitaciones).
+   Los scripts y `.github/` están en la raíz. No subas `.Renviron`.
+2. En **Settings → Secrets and variables → Actions → New repository secret**,
+   crea los siguientes secrets. Nunca subas `.Renviron`.
+
+| Secret | Valor |
+|---|---|
+| `MP_TICKET` | Ticket personal de ChileCompra |
+| `SUPABASE_SECRET_KEY` | Clave backend secret o service_role |
+| `NTFY_TOPIC` | Topic al que te suscribiste |
+| `NTFY_SERVER` | Opcional; si falta usa `https://ntfy.sh` |
+| `NTFY_TOKEN` | Opcional, según el acceso del servidor/topic |
+
+3. En **Actions → Monitor diario de licitaciones → Run workflow**, ejecútalo
+   manualmente. Comprueba que el job termina en verde, aparecen registros en
+   `mp_tenders` y recibes las oportunidades detectadas por ntfy.
+   Si no hay coincidencias, no se envían notificaciones.
+4. El cron corre cada día a las **07:17 UTC**, aproximadamente 03:17 o 04:17 en
+   Santiago según la época del año. Tu computador puede estar apagado.
+
+GitHub puede retrasar o perder ejecuciones programadas durante alta demanda;
+el checkpoint permite recuperar fechas en el siguiente job. El workflow debe
+estar en la rama predeterminada. En repositorios públicos GitHub puede
+desactivar el cron tras 60 días sin actividad. Los minutos disponibles dependen
+del plan de tu cuenta; revisa el uso tras las primeras ejecuciones.
+
+## Cómo evita pérdidas y duplicados
+
+1. Consulta los listados diarios, en todos los estados, con dos días de
+   solapamiento. Tras una interrupción comienza desde el último día guardado.
+2. Inserta los códigos nuevos antes de descargar detalles. La clave primaria
+   evita filas duplicadas y una consulta fallida no borra la tarea pendiente.
+3. Descarga el detalle una vez, clasifica y guarda el resultado. Los fallos se
+   reintentan en ejecuciones posteriores; los detalles pendientes antiguos no
+   se pierden aunque salgan de la ventana de fechas.
+4. Registra `ntfy_sent_at` y `email_sent_at` **después** de un envío correcto.
+   Si falla el correo, ntfy no se vuelve a enviar por ese motivo, y viceversa.
+
+La entrega tiene semántica **al menos una vez**: si el proveedor recibe un mensaje
+pero el proceso falla antes de guardar la confirmación, puede haber una alerta
+repetida. No se promete entrega exactamente una vez. Evita ejecutar el script
+local y el workflow simultáneamente; GitHub ya serializa sus propios jobs.
+
+El detalle guardado representa la primera consulta exitosa: esta versión no
+monitoriza modificaciones, cambios de cierre ni cambios de estado posteriores.
+Verifica siempre la ficha actual antes de preparar una oferta. Los cambios en
+palabras clave se aplican a los detalles pendientes y futuros; todavía no hay
+una opción automática de reclasificación del historial.
+
+## Límites, pendientes y diagnóstico
+
+ChileCompra publica un límite de 10.000 solicitudes diarias por ticket y
+recomienda descargas masivas nocturnas. El monitor reserva hasta 8.000 por
+ejecución dentro de un presupuesto propio de 9.000 por día chileno; todos los
+intentos y reintentos consumen esa reserva. Una reserva interrumpida no se
+devuelve, para evitar exceder el límite al ejecutar de nuevo. Usa un ticket
+dedicado: las consultas desde otras aplicaciones no se contabilizan aquí.
+
+Se descargan hasta 3.000 detalles por ejecución, con una pausa mínima de 0,4 s
+por solicitud. Si el volumen supera el límite, quedan pendientes y el job
+termina con error visible. Ajusta la capacidad tras observar el volumen real;
+un backlog creciente necesita más capacidad o una estrategia de datos distinta.
+No aumentes el presupuesto sobre el límite del servicio. Si se agota la reserva
+diaria, espera al siguiente día chileno. Un cambio de día detiene nuevas
+consultas MP hasta reservar un nuevo presupuesto.
+
+Consulta **Actions → ejecución → logs**. Los logs muestran cantidades, códigos
+con detalles pendientes y canales con fallos; omiten tickets y claves. Para
+verificar la instalación mediante SQL Editor:
+
+```sql
+select count(*) as total,
+       count(*) filter (where detail_fetched_at is null) as detalles_pendientes,
+       count(*) filter (where matched and ntfy_sent_at is null) as ntfy_pendientes,
+       count(*) filter (where matched and email_sent_at is null) as correo_pendiente
+from public.mp_tenders;
+select key, value from public.mp_state;
+```
+
+Para probar solo un canal, cambia su valor en `config/monitor.yml`; las
+notificaciones del canal desactivado permanecen pendientes para cuando lo
+actives. La demo y las pruebas nunca envían notificaciones reales.
+
+## Fuentes oficiales verificadas el 12 de octubre de 2026
+
+- [API de Mercado Público](https://www.chilecompra.cl/api/)
+- [Diccionario de licitaciones](https://www.chilecompra.cl/wp-content/uploads/2026/03/Documentacion-API-Mercado-Publico-Licitaciones.pdf)
+- [Ficha de la Agencia que confirma el RUT](https://www.mercadopublico.cl/Procurement/Modules/RFB/DetailsAcquisition.aspx?idlicitacion=721703-31-LR26)
+- [Claves API de Supabase](https://supabase.com/docs/guides/getting-started/api-keys)
+- [Publicación JSON en ntfy](https://docs.ntfy.sh/publish/#publish-as-json)
+- [Eventos programados en GitHub Actions](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
+- [Cliente SMTP de R/curl](https://jeroen.r-universe.dev/curl/doc/manual.html)
+
+Supabase ya está instalado en el proyecto Kumon (`ewgprcbxuotbgqrtfegw`):
+se crearon las tablas `mp_tenders` y `mp_state` mediante la migración
+`monitor_licitaciones_ntfy`. Se verificaron RLS, permisos y lectura/escritura
+del backend mediante una transacción revertida, sin dejar datos de prueba.
+El repositorio privado es `macsyt1/monitor-licitaciones`. El workflow de
+pruebas se ejecuta al subir cambios. El monitor diario está preparado pero
+necesita configurar sus secrets antes de consultar y enviar alertas. La URL
+de Supabase ya está configurada en el workflow; no necesita un secret propio.
+
+## Verificación de esta entrega
+
+La demo y las pruebas pasan con R 4.3.3: 43 comprobaciones de filtros,
+normalización, paginación, checkpoints, pendientes, presupuesto y confirmaciones
+de envío. También se verificó la serialización REST contra un servidor local
+simulado y se consultó una ficha real de la Agencia con el ticket de prueba
+publicado en la documentación oficial. Ese ticket no se incluye en el proyecto.
+El envío real por ntfy queda pendiente de configurar el ticket y el topic.

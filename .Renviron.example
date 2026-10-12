@@ -1,0 +1,8 @@
+# Copiar como .Renviron SOLO en tu computador. Nunca subir las credenciales.
+MP_TICKET=tu_ticket_personal_chilecompra
+SUPABASE_URL=https://ewgprcbxuotbgqrtfegw.supabase.co
+# Preferir sb_secret_...; también admite la antigua service_role (JWT).
+SUPABASE_SECRET_KEY=tu_clave_secreta_backend
+NTFY_SERVER=https://ntfy.sh
+NTFY_TOPIC=un_tema_largo_aleatorio
+NTFY_TOKEN=
