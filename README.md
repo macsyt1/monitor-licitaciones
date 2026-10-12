@@ -1,7 +1,13 @@
 # Monitor de licitaciones — R + GitHub Actions + Supabase
 
-Primera versión para Maximiliano Romero. Detecta oportunidades una vez al día,
-guarda su historial en Supabase y envía alertas mediante ntfy. El correo permanece desactivado.
+Monitor activo para Maximiliano Romero. Consulta Mercado Público una vez al día,
+guarda el historial en Supabase y envía alertas por ntfy. El correo está desactivado.
+
+La primera ejecución real, el 12 de octubre de 2026, terminó correctamente:
+14 licitaciones descubiertas y guardadas con sus detalles, sin coincidencias en
+la ventana inicial de tres días. ntfy aceptó una notificación de prueba. La
+programación diaria está activa a las 07:17 UTC; las claves están en los secrets
+de GitHub y no forman parte del código.
 
 ## Qué monitorea
 
@@ -213,8 +219,7 @@ se crearon las tablas `mp_tenders` y `mp_state` mediante la migración
 `monitor_licitaciones_ntfy`. Se verificaron RLS, permisos y lectura/escritura
 del backend mediante una transacción revertida, sin dejar datos de prueba.
 El repositorio privado es `macsyt1/monitor-licitaciones`. El workflow de
-pruebas se ejecuta al subir cambios. El monitor diario está preparado pero
-necesita configurar sus secrets antes de consultar y enviar alertas. La URL
+pruebas se ejecuta al subir cambios. Los secrets necesarios ya están configurados y el monitor diario está activo. La URL
 de Supabase ya está configurada en el workflow; no necesita un secret propio.
 
 ## Verificación de esta entrega
@@ -224,4 +229,6 @@ normalización, paginación, checkpoints, pendientes, presupuesto y confirmacion
 de envío. También se verificó la serialización REST contra un servidor local
 simulado y se consultó una ficha real de la Agencia con el ticket de prueba
 publicado en la documentación oficial. Ese ticket no se incluye en el proyecto.
-El envío real por ntfy queda pendiente de configurar el ticket y el topic.
+La conexión real con Mercado Público y Supabase pasó la primera ejecución. ntfy
+confirmó la aceptación de una notificación de prueba; la llegada al teléfono
+depende de estar suscrito al topic en la app.
