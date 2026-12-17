@@ -17,29 +17,55 @@ channels:
   ntfy: true
   email: false
 email_batch_size: 30
+institutions:
+  exact:
+    - 'subsecretaria del ministerio de educacion publica'
+    - 'subsecretaria de educacion superior'
+  include:
+    - '\bservicio local de educacion\b'
+    - '\bmunicipalidad\b'
+  exclude:
+    - '\basociacion\b'
+priorities:
+  psicometria: muy_alta
+  evaluacion_impacto: muy_alta
+  evaluacion_educacional: muy_alta
+  muestreo: muy_alta
+  estadistica: alta
+  encuestas: alta
+  investigacion_social: alta
+  politicas_publicas: alta
+  ciencia_datos: media
+  capacitacion: media
+exclude_title:
+  - '\b(?:seguros?|aseo|aires? acondicionados?|antivirus|telefonia|plan(?:es)? de datos|internet dedicado)\b'
+  - '\b(?:muestreo|monitoreo|analisis)\s+(?:de\s+)?(?:aguas?|ambiental|isocinetico|emisiones|suelos?)\b'
+  - '\b(?:mecanica de suelos|gabinete psicotecnico|licencias de conducir|equipos psicotecnicos|sensometricos)\b'
+  - '\b(?:compra|adquisicion|suministro|arriendo|mantencion|mantenimiento|renovacion)\b.{0,50}\b(?:muebles|mobiliario|computadores|notebooks?|impresoras?|insumos|equipos gps|licencias (?:de )?software|licencias antivirus|instrumentos psicopedagogicos|instrumentos psicometricos|pruebas psicometricas|equipos psicometricos)\b'
+  - '\b(?:servicio de alimentacion|obras civiles|reparacion de infraestructura)\b'
 themes:
-  estadistica:
-    - '\bestadistic\w*'
-    - '\banalisis\s+(?:de\s+)?datos\b'
-    - '\bprocesamiento\s+(?:de\s+)?datos\b'
-    - '\bmodelos?\s+(?:cuantitativ\w*|multinivel|predictiv\w*)'
-  encuestas:
-    - '\bencuestas?\b'
-    - '\bcuestionarios?\b'
-    - '\blevantamiento\s+(?:de\s+)?(?:datos|informacion)\b'
-  muestreo:
-    - '\bmuestre\w*'
-    - '\bdiseno\s+muestral\b'
-    - '\bmarcos?\s+muestral\w*'
-    - '\bponderadores?\b'
   psicometria:
-    - '\bpsicometri\w*'
-    - '\bteoria\s+(?:de\s+)?respuesta\s+al\s+item\b'
-    - '\banalisis\s+factorial\b'
-    - '\bvalidacion\s+(?:de\s+)?(?:instrumentos|escalas|pruebas)\b'
-    - '\bcalibracion\s+(?:de\s+)?items?\b'
-  metodologias:
-    - '\bmetodologi\w*'
-    - '\bmetodologic\w*'
-    - '\bdisenos?\s+(?:de\s+)?investigacion\b'
-    - '\bevaluacion\s+(?:de\s+)?impacto\b'
+    - '\b(?:psicometria|rasch|irt|teoria de respuesta al item|analisis factorial|invarianza de medida|equiparacion de puntajes|funcionamiento diferencial de items)\b'
+    - '\b(?:calibracion|escalamiento|construccion|validacion|diseno)\s+(?:de\s+)?(?:items|instrumentos de medicion|instrumentos de evaluacion|escalas|pruebas)\b'
+    - '\bvalidacion de instrumentos\b'
+  evaluacion_impacto:
+    - '\bevaluacion(?:es)?\s+(?:de\s+)?(?:impacto|programas?|resultados de programas|efectividad de programas)\b'
+    - '\b(?:disenos? cuasi[- ]?experimentales?|contrafactual(?:es)?|diferencias en diferencias)\b'
+  evaluacion_educacional:
+    - '\b(?:simce|medicion de aprendizajes|evaluacion de aprendizajes|evaluacion educacional|evaluacion educativa|evaluacion docente|evaluacion de competencias|evaluacion de conocimientos especificos|evaluaciones nacionales de aprendizaje|sistema nacional de evaluaciones)\b'
+    - '\b(?:construccion|diseno|aplicacion|validacion|pilotaje)\s+(?:de\s+)?(?:pruebas educativas|pruebas de aprendizaje|pruebas experimentales|evaluaciones de aprendizaje)\b'
+  muestreo:
+    - '\b(?:diseno muestral|marcos? muestral(?:es)?|muestreo (?:estadistico|probabilistico|estratificado|aleatorio|por conglomerados)|factores? de expansion|ponderadores? muestrales?|representatividad muestral)\b'
+  estadistica:
+    - '\b(?:analisis estadistico|modelamiento estadistico|modelizacion estadistica|inferencia estadistica|analisis multivariado|analisis cuantitativo|modelos? (?:estadisticos?|multinivel|predictivos?|cuantitativos?)|regresion estadistica)\b'
+    - '\b(?:analisis|procesamiento)\s+(?:de\s+)?(?:bases de datos|datos)\b'
+  encuestas:
+    - '\b(?:encuestas?|encuestaje|cuestionarios?|levantamiento de datos|levantamiento de informacion (?:social|socioeconomica|educacional|educativa))\b'
+  investigacion_social:
+    - '\b(?:estudios? (?:de opinion|de percepcion|de satisfaccion|de bienestar|de caracterizacion|sociales?|cuantitativos?|longitudinales?|socioeconomicos?)|investigacion (?:social|cuantitativa|educacional|educativa)|caracterizacion socioeconomica|diagnostico (?:social|educacional|educativo))\b'
+  politicas_publicas:
+    - '\b(?:evaluacion de politicas publicas|monitoreo de programas|evaluacion de politicas educativas)\b'
+  ciencia_datos:
+    - '\b(?:ciencia de datos|dashboards?|tableros? de control|tableros? de indicadores|diseno de indicadores|indicadores de gestion|automatizacion de analisis|sistematizacion de datos)\b'
+  capacitacion:
+    - '\b(?:curso|cursos|taller|talleres|capacitacion|formacion|diplomado)\b.{0,80}\b(?:estadistica|psicometria|muestreo estadistico|software r|programacion en r|analisis de datos)\b'

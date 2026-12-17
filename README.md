@@ -11,19 +11,25 @@ de GitHub y no forman parte del código.
 
 ## Qué monitorea
 
-- **Agencia de Calidad de la Educación:** todas las licitaciones que el monitor
-  descubre para el RUT `61.980.230-6`, cualquiera sea el tema. El RUT identifica
-  al comprador, no al proveedor. El nombre exacto sirve de respaldo únicamente
-  si la API omite el RUT.
-- **Todas las instituciones del país:** coincidencias en título, descripción e
-  ítems con estadística/análisis de datos, encuestas, muestreo, psicometría y
-  metodologías. Ignora tildes y mayúsculas. Los patrones son editables.
-- ntfy envía una notificación por licitación. Si no hay novedades, no envía.
-  El módulo de correo queda disponible para una fase posterior, desactivado.
+Dos filtros obligatorios, sin excepciones:
 
-Esto es un filtro por texto; todavía no incorpora IA ni lee archivos PDF de las
-bases. Palabras amplias como «metodología» o «cuestionario» pueden producir
-coincidencias poco relevantes. La alerta explica los temas detectados.
+1. Comprador: Agencia de Calidad de la Educación (RUT o nombre), Servicios
+   Locales de Educación, Subsecretaría del Ministerio de Educación Pública,
+   Subsecretaría de Educación Superior y municipalidades (incluye nombres sin
+   "de", excluye asociaciones). No distingue tildes, mayúsculas ni espacios.
+2. Temas: muy alta (psicometría, impacto, evaluación educacional, muestreo
+   estadístico); alta (estadística, encuestas, investigación social, políticas
+   públicas); media (ciencia de datos, capacitación especializada). Se asigna
+   la mayor prioridad, salvo capacitación cuyo objeto sea enseñar. Se excluyen
+   compras y servicios ajenos mediante patrones del título.
+
+Las alertas requieren estado publicado y cierre futuro verificable al envío,
+según el último detalle almacenado. No se refrescan los estados desde la API
+antes de enviar; verifica la ficha vigente. El correo sigue desactivado.
+Las reglas se aplican a nuevos detalles y a coincidencias aún no notificadas.
+No se reclasifica el historial ni se reenvían alertas antiguas. No hay
+excepción temática para la Agencia. No se utilizan APIs de IA ni se leen
+archivos PDF de las bases. Los patrones están en config/monitor.yml.
 
 ## Archivos principales
 
@@ -111,8 +117,7 @@ en Chile. No descarga automáticamente el historial completo de la Agencia.
 Para incorporar además todas las oportunidades actualmente activas, cambia
 `bootstrap_active: true` **antes de la primera ejecución**; esto puede generar
 muchas consultas y alertas, y los detalles pueden completarse en varios días.
-Las licitaciones ya cerradas presentes en el listado también se informan con su
-estado. «Nueva» significa que el monitor no la había alertado antes.
+Las licitaciones cerradas no generan alertas. «Nueva» significa que el monitor no la había alertado antes.
 
 Para seguir oportunidades abiertas antiguas desde el comienzo, usa la opción
 de bootstrap. Para un historial desde una fecha pasada, amplía `initial_days`

@@ -1,30 +1,71 @@
 cfg <- load_config("../../config/monitor.yml")
 fixtures <- jsonlite::fromJSON("../../tests/fixtures.json", simplifyVector = FALSE)
 
-testthat::test_that("Agencia se monitorea sin exigir temas", {
+testthat::test_that("Agencia también exige coincidencia temática", {
   result <- match_tender(fixtures[[1]], cfg)
-  testthat::expect_true(result$matched)
+  testthat::expect_false(result$matched)
   testthat::expect_true(result$is_agency)
-  testthat::expect_length(result$themes, 0)
+  testthat::expect_true(result$eligible)
   changed <- fixtures[[1]]
-  changed$Comprador$RutUnidad <- "61980230-6"
-  testthat::expect_true(match_tender(changed, cfg)$is_agency)
+  changed$Nombre <- "Evaluación de impacto"
+  testthat::expect_identical(match_tender(changed, cfg)$priority, "muy_alta")
+  changed$Comprador$RutUnidad <- NULL
+  testthat::expect_true(match_tender(changed, cfg)$matched)
 })
-testthat::test_that("Filtros nacionales usan tildes, título, descripción e ítems", {
+testthat::test_that("Instituciones admiten variantes y excluyen compradores ajenos", {
+  for (name in c("I MUNICIPALIDAD VALDIVIA", "Ilustre Municipalidad  de Sagrada Familia",
+                 "Servicio Local de Educación Pública Aysén", "SERVICIO LOCAL DE EDUCACION DE CHINCHORRO",
+                 "SUBSECRETARIA DEL MINISTERIO DE EDUCACION PUBLICA", "Subsecretaría de Educación Superior")) {
+    detail <- fixtures[[2]]
+    detail$Comprador$NombreOrganismo <- name
+    testthat::expect_true(match_tender(detail, cfg)$matched)
+  }
+  for (name in c("Instituto Nacional de Estadísticas", "Universidad Pública",
+                 "Asociación de Municipalidades", "Asociación de Municipalidad de Ejemplo")) {
+    detail <- fixtures[[2]]
+    detail$Comprador$NombreOrganismo <- name
+    testthat::expect_false(match_tender(detail, cfg)$matched)
+  }
+})
+testthat::test_that("Prioridad máxima y coincidencias en ítems", {
   testthat::expect_setequal(match_tender(fixtures[[2]], cfg)$themes,
-                          c("estadistica", "encuestas", "muestreo"))
-  testthat::expect_setequal(match_tender(fixtures[[3]], cfg)$themes,
-                          c("psicometria", "metodologias"))
+                          c("estadistica", "encuestas", "muestreo", "investigacion_social"))
+  testthat::expect_identical(match_tender(fixtures[[2]], cfg)$priority, "muy_alta")
+  testthat::expect_true("psicometria" %in% match_tender(fixtures[[3]], cfg)$themes)
   testthat::expect_false(match_tender(fixtures[[4]], cfg)$matched)
   testthat::expect_true("psicometria" %in% match_tender(fixtures[[5]], cfg)$themes)
-  other <- fixtures[[4]]
-  other$Descripcion <- "Material solicitado para la Agencia de Calidad de la Educación"
-  testthat::expect_false(match_tender(other, cfg)$is_agency)
-  other$Comprador$RutUnidad <- NULL
-  other$Comprador$NombreOrganismo <- "AGENCIA DE CALIDAD DE LA EDUCACION"
-  testthat::expect_true(match_tender(other, cfg)$is_agency)
-  other$Comprador$RutUnidad <- "60000000-0"
-  testthat::expect_false(match_tender(other, cfg)$is_agency)
+  detail <- fixtures[[2]]
+  detail$Nombre <- "Curso de análisis de datos"
+  detail$Descripcion <- "Capacitación en estadística"
+  testthat::expect_identical(match_tender(detail, cfg)$priority, "media")
+  detail$Nombre <- "Estudio de opinión de adolescentes"
+  detail$Descripcion <- ""
+  testthat::expect_identical(match_tender(detail, cfg)$priority, "alta")
+  detail$Nombre <- "Servicio de asesoría en medición de aprendizajes"
+  testthat::expect_identical(match_tender(detail, cfg)$priority, "muy_alta")
+})
+testthat::test_that("Exclusiones contextuales evitan compras ajenas", {
+  detail <- fixtures[[2]]
+  for (title in c("Plan de datos para encuesta ENE", "Compra de computadores",
+                  "Muestreo de aguas", "Estudio de mecánica de suelos",
+                  "Arriendo gabinete psicotécnico", "Adquisición de instrumentos psicométricos")) {
+    detail$Nombre <- title
+    testthat::expect_false(match_tender(detail, cfg)$matched)
+  }
+})
+testthat::test_that("Solo se entregan oportunidades publicadas con cierre futuro", {
+  detail <- fixtures[[2]]
+  detail$Estado <- "Publicada"
+  detail$Fechas <- list(FechaCierre = "2026-12-20T12:00:00")
+  now <- as.POSIXct("2026-12-19 12:00:00", tz = cfg$timezone)
+  testthat::expect_true(is_open_tender(detail, cfg, now))
+  detail$CodigoEstado <- 8
+  testthat::expect_false(is_open_tender(detail, cfg, now))
+  detail$CodigoEstado <- 5
+  detail$Fechas$FechaCierre <- "2026-12-18T12:00:00"
+  testthat::expect_false(is_open_tender(detail, cfg, now))
+  detail$Fechas$FechaCierre <- NULL
+  testthat::expect_false(is_open_tender(detail, cfg, now))
 })
 testthat::test_that("Respuestas vacías y listados truncados se distinguen", {
   testthat::expect_length(validate_listing(list(Cantidad = 0, Listado = list())), 0)

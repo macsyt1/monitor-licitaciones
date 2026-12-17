@@ -39,7 +39,11 @@ load_config <- function(path = "config/monitor.yml") {
   if (!setequal(names(cfg$channels), c("ntfy", "email")) ||
       !all(vapply(cfg$channels, function(x) is.logical(x) && length(x) == 1 && !is.na(x), logical(1))))
     stop("channels debe definir ntfy y email con true/false")
-  for (patterns in cfg$themes) for (p in patterns) grepl(p, "", perl = TRUE)
+  if (!setequal(names(cfg$themes), names(cfg$priorities)) ||
+      !all(unlist(cfg$priorities) %in% c("media", "alta", "muy_alta")))
+    stop("Prioridades temáticas inválidas")
+  for (patterns in c(cfg$themes, cfg$institutions[c("include", "exclude")],
+                     list(cfg$exclude_title))) for (p in patterns) grepl(p, "", perl = TRUE)
   cfg
 }
 validate_credentials <- function(cfg) {
@@ -225,19 +229,58 @@ discover <- function(cfg, budget, today) {
   }
 }
 
-match_tender <- function(detail, cfg) {
-  buyer <- detail$Comprador %||% list()
+matches_any <- function(patterns, text) {
+  any(vapply(patterns, function(p) grepl(p, text, perl = TRUE), logical(1)))
+}
+institution_match <- function(buyer, cfg) {
   rut <- normalize_rut(buyer$RutUnidad)
   name <- normalize_text(scalar(buyer$NombreOrganismo))
   agency <- rut %in% vapply(cfg$agency_ruts, normalize_rut, character(1)) ||
-    (!nzchar(rut) && name %in% vapply(cfg$agency_names, normalize_text, character(1)))
+    name %in% vapply(cfg$agency_names, normalize_text, character(1))
+  eligible <- agency || (!matches_any(cfg$institutions$exclude, name) &&
+    (name %in% unlist(cfg$institutions$exact) ||
+       matches_any(cfg$institutions$include, name)))
+  list(is_agency = agency, eligible = eligible)
+}
+theme_priority <- function(themes, cfg) {
+  levels <- c("media", "alta", "muy_alta")
+  ranks <- match(unlist(cfg$priorities[intersect(themes, names(cfg$priorities))]), levels)
+  if (length(ranks)) levels[max(ranks)] else "ninguna"
+}
+match_tender <- function(detail, cfg) {
+  institution <- institution_match(detail$Comprador %||% list(), cfg)
+  result <- list(is_agency = institution$is_agency, eligible = institution$eligible,
+                 themes = character(), priority = "ninguna", matched = FALSE)
+  if (!institution$eligible) return(result)
+  title <- normalize_text(scalar(detail$Nombre))
+  if (matches_any(cfg$exclude_title, title)) return(result)
   items <- lapply(detail$Items$Listado %||% list(), function(item)
     paste(scalar(item$NombreProducto), scalar(item$Descripcion)))
   text <- normalize_text(c(scalar(detail$Nombre), scalar(detail$Descripcion), unlist(items)))
-  themes <- names(cfg$themes)[vapply(cfg$themes, function(patterns)
-    any(vapply(patterns, function(p) grepl(p, text, perl = TRUE), logical(1))), logical(1))]
-  list(is_agency = agency, themes = themes, matched = agency || length(themes) > 0)
+  themes <- names(cfg$themes)[vapply(cfg$themes, matches_any, logical(1), text = text)]
+  if ("capacitacion" %in% themes &&
+      grepl("\\b(?:curso|cursos|taller|talleres|capacitacion|formacion|diplomado)\\b", title, perl = TRUE))
+    themes <- "capacitacion"
+  result$themes <- themes
+  result$priority <- theme_priority(themes, cfg)
+  result$matched <- length(themes) > 0
+  result
 }
+# El estado y plazo se comprueban antes de enviar, con el último detalle guardado.
+is_open_tender <- function(detail, cfg, now = Sys.time()) {
+  code <- scalar(detail$CodigoEstado)
+  status <- normalize_text(scalar(detail$Estado))
+  if (nzchar(code)) {
+    if (code != "5") return(FALSE)
+  } else if (status != "publicada") return(FALSE)
+  if (nzchar(status) && status != "publicada") return(FALSE)
+  close <- scalar(detail$Fechas$FechaCierre, scalar(detail$FechaCierre))
+  if (!grepl("^\\d{4}-\\d{2}-\\d{2}[T ]\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?$", close, perl = TRUE)) return(FALSE)
+  deadline <- as.POSIXct(gsub("T", " ", substr(close, 1, 19), fixed = TRUE),
+                        format = "%Y-%m-%d %H:%M:%S", tz = cfg$timezone)
+  !is.na(deadline) && deadline > now
+}
+
 tender_url <- function(code) paste0(
   "https://www.mercadopublico.cl/Procurement/Modules/RFB/DetailsAcquisition.aspx?idlicitacion=", code)
 detail_record <- function(detail, cfg) {
@@ -304,8 +347,9 @@ oldest_pending_hours <- function() {
 }
 
 alert_text <- function(row) {
-  reasons <- c(if (isTRUE(row$is_agency)) "Agencia de Calidad de la Educación", unlist(row$themes))
-  paste0(row$title, "\nCódigo: ", row$code, "\nOrganismo: ", row$buyer_name,
+  reasons <- unlist(row$themes)
+  paste0(if (!is.null(row$priority)) paste0("Prioridad: ", toupper(gsub("_", " ", row$priority)), "\n"),
+         row$title, "\nCódigo: ", row$code, "\nOrganismo: ", row$buyer_name,
          "\nPublicación: ", scalar(row$publication_date, "No informada"),
          "\nCierre (hora Chile): ", scalar(row$closing_date, "No informado"),
          "\nEstado al consultar: ", row$status, "\nCoincidencia: ", paste(reasons, collapse = ", "),
@@ -316,7 +360,8 @@ send_ntfy <- function(row) {
   req <- httr2::request(server)
   token <- Sys.getenv("NTFY_TOKEN")
   if (nzchar(token)) req <- httr2::req_headers(req, Authorization = paste("Bearer", token))
-  body <- list(topic = need_env("NTFY_TOPIC"), title = "Nueva licitación de interés",
+  body <- list(topic = need_env("NTFY_TOPIC"), title = paste("Licitación:", toupper(gsub("_", " ", scalar(row$priority)))),
+               priority = switch(scalar(row$priority), muy_alta = 4L, alta = 3L, media = 3L, 3L),
                message = alert_text(row), click = row$url)
   req <- httr2::req_body_json(req, body, auto_unbox = TRUE)
   req <- httr2::req_timeout(req, 30)
@@ -368,6 +413,16 @@ notify_pending <- function(cfg) {
     query <- list(select = "*", matched = "eq.true", order = "first_seen_at.asc,code.asc")
     query[[paste0(channel, "_sent_at")]] <- "is.null"
     rows <- sb_rows(query)
+    # Revalidar incluso coincidencias históricas pendientes con las reglas nuevas.
+    rows <- Filter(Negate(is.null), lapply(rows, function(row) {
+      detail <- row$raw_detail
+      if (is.null(detail)) return(NULL)
+      match <- match_tender(detail, cfg)
+      if (!match$matched || !is_open_tender(detail, cfg)) return(NULL)
+      row$themes <- match$themes
+      row$priority <- match$priority
+      row
+    }))
     sender <- if (channel == "ntfy") function(batch) send_ntfy(batch[[1]]) else send_email
     size <- if (channel == "email") cfg$email_batch_size else 1L
     failures <- failures + deliver_channel(channel, rows, sender, mark_sent, size)

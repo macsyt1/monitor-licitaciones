@@ -7,5 +7,5 @@ for (detail in examples) {
   result <- match_tender(detail, cfg)
   cat(detail$CodigoExterno, "|", detail$Nombre, "\n")
   cat("  Alerta:", result$matched, "| Agencia:", result$is_agency,
-      "| Temas:", paste(result$themes, collapse = ", "), "\n\n")
+      "| Prioridad:", result$priority, "| Temas:", paste(result$themes, collapse = ", "), "\n\n")
 }
