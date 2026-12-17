@@ -26,7 +26,8 @@ env_default <- function(name, default) {
 load_config <- function(path = "config/monitor.yml") {
   cfg <- yaml::read_yaml(path)
   for (field in c("initial_days", "max_details_per_run", "max_api_requests_per_run",
-                  "daily_api_budget", "email_batch_size")) {
+                  "daily_api_budget", "email_batch_size", "max_pending_age_hours",
+                  "max_consecutive_detail_failures")) {
     value <- cfg[[field]]
     if (length(value) != 1L || !is.numeric(value) || is.na(value) ||
         value < 1 || value != floor(value)) stop("Configuración inválida: ", field)
@@ -107,18 +108,60 @@ state_set <- function(key, value) {
              body = list(key = key, value = value),
              prefer = "resolution=merge-duplicates,return=minimal")
 }
-reserve_budget <- function(cfg, today) {
+reserve_budget <- function(cfg, today, cap = cfg$max_api_requests_per_run) {
   prior <- state_get("api_budget")
   used <- if (identical(scalar(prior$date), as.character(today))) as.integer(prior$reserved) else 0L
   available <- max(0L, cfg$daily_api_budget - used)
-  reserved <- min(cfg$max_api_requests_per_run, available)
+  reserved <- min(cap, available)
   # Reserva conservadora antes de consultar. También cubre un proceso abortado.
   state_set("api_budget", list(date = as.character(today), reserved = used + reserved))
   budget <- new.env(parent = emptyenv())
   budget$remaining <- reserved
   budget$used <- 0L
   budget$day <- today
+  budget$reserved <- reserved
+  budget$day_used <- 0L
   budget
+}
+# El límite por ejecución sigue vigente aunque cambie la fecha en Chile.
+budget_available <- function(cfg, budget) {
+  today <- chile_today(cfg)
+  if (!identical(today, budget$day)) {
+    fresh <- reserve_budget(cfg, today, max(0L, cfg$max_api_requests_per_run - budget$used))
+    budget$day <- fresh$day
+    budget$remaining <- fresh$remaining
+    budget$reserved <- fresh$reserved
+    budget$day_used <- 0L
+    message("Nuevo día en Chile: reserva API actualizada.")
+  }
+  budget$remaining > 0
+}
+# Solo en finalización controlada; un proceso abortado conserva su reserva.
+# Requiere un único monitor a la vez (concurrency de Actions).
+release_budget <- function(budget) {
+  prior <- state_get("api_budget")
+  if (identical(scalar(prior$date), as.character(budget$day))) {
+    unused <- budget$reserved - budget$day_used
+    if (unused > 0 && as.integer(prior$reserved) >= budget$reserved)
+      state_set("api_budget", list(date = as.character(budget$day),
+                                  reserved = as.integer(prior$reserved) - unused))
+  }
+  invisible(NULL)
+}
+mp_condition <- function(reason, class = "mp_retryable") {
+  structure(list(message = reason, call = NULL), class = c(class, "error", "condition"))
+}
+# Nunca registrar conditionMessage de httr2, URL ni cuerpo de una respuesta.
+mp_attempt <- function(req) {
+  response <- tryCatch(httr2::req_perform(req), error = function(e) {
+    status <- tryCatch(httr2::resp_status(e$response), error = function(e) NA_integer_)
+    if (!is.na(status)) return(list(reason = paste("HTTP", status),
+      fatal = status %in% c(401L, 403L), retry = status == 429L || status >= 500L))
+    list(reason = "Transporte/timeout", fatal = FALSE, retry = TRUE)
+  })
+  if (!inherits(response, "httr2_response")) return(response)
+  tryCatch(list(rows = validate_listing(httr2::resp_body_json(response, simplifyVector = FALSE))),
+    error = function(e) list(reason = "Respuesta JSON/listado inválido", fatal = FALSE, retry = TRUE))
 }
 validate_listing <- function(payload) {
   if (!is.list(payload) || is.null(payload$Cantidad) || !"Listado" %in% names(payload))
@@ -137,20 +180,21 @@ mp_get <- function(query, cfg, budget) {
   req <- do.call(httr2::req_url_query, c(list(req), query, list(ticket = need_env("MP_TICKET"))))
   req <- httr2::req_timeout(req, 45)
   for (attempt in 1:3) {
-    if (!identical(chile_today(cfg), budget$day))
-      stop("Cambió el día en Chile; reanudar en una nueva ejecución", call. = FALSE)
-    if (budget$remaining <= 0) stop("Presupuesto API agotado", call. = FALSE)
+    if (!budget_available(cfg, budget))
+      stop(mp_condition("Presupuesto API agotado", "mp_budget"))
+    Sys.sleep(cfg$request_delay_seconds)
+    # Revalidar después de la pausa para no cargar una consulta al día equivocado.
+    if (!budget_available(cfg, budget))
+      stop(mp_condition("Presupuesto API agotado", "mp_budget"))
     budget$remaining <- budget$remaining - 1L
     budget$used <- budget$used + 1L
-    Sys.sleep(cfg$request_delay_seconds)
-    result <- tryCatch({
-      response <- perform_safe(req, "Mercado Público", tries = 1)
-      validate_listing(httr2::resp_body_json(response, simplifyVector = FALSE))
-    }, error = function(e) NULL)
-    if (!is.null(result)) return(result)
-    if (attempt < 3) Sys.sleep(attempt)
+    budget$day_used <- budget$day_used + 1L
+    result <- mp_attempt(req)
+    if (!is.null(result$rows)) return(result$rows)
+    if (isTRUE(result$fatal)) stop(mp_condition(result$reason, "mp_fatal"))
+    if (!isTRUE(result$retry) || attempt == 3L) stop(mp_condition(result$reason))
+    Sys.sleep(2^attempt)
   }
-  stop("Mercado Público: consulta fallida o respuesta inválida", call. = FALSE)
 }
 enqueue <- function(rows) {
   records <- lapply(rows, function(x) list(code = scalar(x$CodigoExterno), title = scalar(x$Nombre)))
@@ -211,22 +255,52 @@ fetch_details <- function(cfg, budget) {
   pending <- sb_rows(list(select = "code", detail_fetched_at = "is.null",
                          order = "last_detail_attempt_at.asc.nullsfirst,first_seen_at.asc,code.asc"),
                      cap = cfg$max_details_per_run)
-  failures <- 0L
+  failures <- completed <- consecutive <- 0L
+  deferred <- FALSE
   for (row in pending) {
-    if (budget$remaining <= 0) break
-    sb_request("mp_tenders", "PATCH", list(code = paste0("eq.", row$code)),
-               list(last_detail_attempt_at = utc_now()), "return=minimal")
-    detail <- tryCatch(mp_get(list(codigo = row$code), cfg, budget), error = function(e) NULL)
-    if (length(detail) != 1 || !identical(scalar(detail[[1]]$CodigoExterno), row$code) ||
-        is.null(detail[[1]]$Comprador) || is.null(detail[[1]]$Descripcion)) {
+    if (!budget_available(cfg, budget)) { deferred <- TRUE; break }
+    before <- budget$used
+    detail <- tryCatch(mp_get(list(codigo = row$code), cfg, budget),
+                       mp_budget = function(e) e, mp_retryable = function(e) e)
+    # Solo registrar intentos que realmente consumieron una solicitud.
+    if (budget$used > before)
+      sb_request("mp_tenders", "PATCH", list(code = paste0("eq.", row$code)),
+                 list(last_detail_attempt_at = utc_now()), "return=minimal")
+    if (inherits(detail, "mp_budget")) { deferred <- TRUE; break }
+    reason <- if (inherits(detail, "mp_retryable")) conditionMessage(detail) else
+      if (length(detail) != 1L || !identical(scalar(detail[[1]]$CodigoExterno), row$code) ||
+          is.null(detail[[1]]$Comprador) || is.null(detail[[1]]$Descripcion))
+        "Detalle incompleto o código distinto" else NULL
+    if (!is.null(reason)) {
       failures <- failures + 1L
-      message("Detalle pendiente de reintento: ", row$code)
+      consecutive <- consecutive + 1L
+      message("Detalle pendiente de reintento: ", row$code, " (", reason, ").")
+      if (consecutive >= cfg$max_consecutive_detail_failures) {
+        message("Pausa preventiva: demasiados fallos consecutivos de detalle.")
+        deferred <- TRUE
+        break
+      }
       next
     }
     sb_request("mp_tenders", "PATCH", list(code = paste0("eq.", row$code)),
                detail_record(detail[[1]], cfg), "return=minimal")
+    completed <- completed + 1L
+    consecutive <- 0L
   }
-  list(failures = failures, pending = length(sb_rows(list(select = "code", detail_fetched_at = "is.null"))))
+  list(failures = failures, completed = completed, deferred = deferred,
+       consecutive = consecutive,
+       pending = length(sb_rows(list(select = "code", detail_fetched_at = "is.null", order = "code.asc"))))
+}
+
+oldest_pending_hours <- function() {
+  rows <- sb_rows(list(select = "first_seen_at", detail_fetched_at = "is.null",
+                       order = "first_seen_at.asc,code.asc"), cap = 1L)
+  if (!length(rows)) return(0)
+  # PostgREST devuelve ISO 8601 UTC; la parte de fecha/hora precede al offset.
+  stamp <- as.POSIXct(substr(scalar(rows[[1]]$first_seen_at), 1, 19),
+                     format = "%Y-%m-%dT%H:%M:%S", tz = "UTC")
+  if (is.na(stamp)) stop("Fecha de pendiente inválida", call. = FALSE)
+  max(0, as.numeric(difftime(Sys.time(), stamp, units = "hours")))
 }
 
 alert_text <- function(row) {
@@ -305,13 +379,24 @@ run_monitor <- function(cfg = load_config()) {
   validate_credentials(cfg)
   today <- chile_today(cfg)
   budget <- reserve_budget(cfg, today)
-  discovery_failed <- tryCatch({ discover(cfg, budget, today); FALSE }, error = function(e) {
-    message("Consulta de listados incompleta. Se retomará desde el checkpoint."); TRUE
-  })
+  discovery_failed <- tryCatch({ discover(cfg, budget, today); FALSE },
+    mp_budget = function(e) { message("Listados pendientes por presupuesto."); TRUE },
+    mp_retryable = function(e) {
+      message("Consulta de listados incompleta: ", conditionMessage(e), "."); TRUE
+    })
   details <- fetch_details(cfg, budget)
   notification_failures <- notify_pending(cfg)
-  message("Solicitudes MP: ", budget$used, "; detalles aún pendientes: ", details$pending)
-  if (discovery_failed || details$failures > 0 || details$pending > 0 || notification_failures > 0)
-    stop("Ejecución parcial: hay tareas pendientes; revisar logs y volver a ejecutar.", call. = FALSE)
-  invisible(TRUE)
+  age <- if (details$pending > 0L) oldest_pending_hours() else 0
+  message("Solicitudes MP: ", budget$used, "; detalles completados: ", details$completed,
+          "; fallos de detalle: ", details$failures, "; detalles aún pendientes: ", details$pending,
+          "; antigüedad máxima (horas): ", round(age, 1),
+          "; fallos de notificación: ", notification_failures)
+  release_budget(budget)
+  if (discovery_failed || notification_failures > 0L ||
+      age >= cfg$max_pending_age_hours ||
+      (details$completed == 0L && details$consecutive >= cfg$max_consecutive_detail_failures))
+    stop("Ejecución crítica: listados, notificaciones o pendientes persistentes.", call. = FALSE)
+  status <- if (details$pending > 0L || details$failures > 0L || details$deferred) "partial" else "success"
+  invisible(list(status = status, details = details, oldest_pending_hours = age,
+                 api_requests = budget$used))
 }
