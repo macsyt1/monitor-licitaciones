@@ -120,7 +120,7 @@ antes de arrancar. La recuperación diaria es automática desde el checkpoint.
 
 ## 5. Configurar GitHub y activar el workflow
 
-1. El proyecto está instalado en el repositorio privado
+1. El proyecto está instalado en el repositorio
    [macsyt1/monitor-licitaciones](https://github.com/macsyt1/monitor-licitaciones).
    Los scripts y `.github/` están en la raíz. No subas `.Renviron`.
 2. En **Settings → Secrets and variables → Actions → New repository secret**,
@@ -176,16 +176,29 @@ ChileCompra publica un límite de 10.000 solicitudes diarias por ticket y
 recomienda descargas masivas nocturnas. El monitor reserva hasta 8.000 por
 ejecución dentro de un presupuesto propio de 9.000 por día chileno; todos los
 intentos y reintentos consumen esa reserva. Una reserva interrumpida no se
-devuelve, para evitar exceder el límite al ejecutar de nuevo. Usa un ticket
+devuelve, para evitar exceder el límite al ejecutar de nuevo. Una ejecución
+que llega al resumen libera la reserva no consumida; no ejecutar procesos
+locales y de Actions simultáneamente. Usa un ticket
 dedicado: las consultas desde otras aplicaciones no se contabilizan aquí.
 
 Se descargan hasta 3.000 detalles por ejecución, con una pausa mínima de 0,4 s
-por solicitud. Si el volumen supera el límite, quedan pendientes y el job
-termina con error visible. Ajusta la capacidad tras observar el volumen real;
-un backlog creciente necesita más capacidad o una estrategia de datos distinta.
+por solicitud. Las consultas transitorias se reintentan hasta tres veces con
+espera exponencial (2 y 4 segundos), contabilizando cada solicitud. Si cambia
+el día chileno se reserva un presupuesto nuevo sin superar el límite por
+ejecución. Si no queda presupuesto se conservan los pendientes sin intentos ficticios.
+Tras 10 fallos consecutivos se interrumpe la descarga de detalles y se procesan
+las alertas ya disponibles. Los resultados se distinguen así:
+
+- SUCCESS: todos los detalles procesados.
+- PARTIAL SUCCESS: pendientes recuperables; advertencia y resumen en Actions,
+  salida 0 (GitHub no ofrece un estado nativo de éxito parcial).
+- FAILURE: problemas de listados, notificaciones, credenciales, persistencia,
+  pendientes de 72 horas o más, o 10 fallos consecutivos sin progreso.
+
+Los límites de antigüedad y fallos consecutivos son configurables.
 No aumentes el presupuesto sobre el límite del servicio. Si se agota la reserva
-diaria, espera al siguiente día chileno. Un cambio de día detiene nuevas
-consultas MP hasta reservar un nuevo presupuesto.
+diaria, espera al siguiente día chileno. Los códigos HTTP y categorías de
+respuesta se registran sin URLs, tickets ni cuerpos de respuesta.
 
 Consulta **Actions → ejecución → logs**. Los logs muestran cantidades, códigos
 con detalles pendientes y canales con fallos; omiten tickets y claves. Para
