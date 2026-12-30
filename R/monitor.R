@@ -32,6 +32,12 @@ load_config <- function(path = "config/monitor.yml") {
     if (length(value) != 1L || !is.numeric(value) || is.na(value) ||
         value < 1 || value != floor(value)) stop("Configuración inválida: ", field)
   }
+  if (length(cfg$weekly_max_minutes) != 1L || !is.numeric(cfg$weekly_max_minutes) ||
+      is.na(cfg$weekly_max_minutes) || cfg$weekly_max_minutes < 1 ||
+      cfg$weekly_max_minutes > 150) stop("weekly_max_minutes inválido")
+  if (length(cfg$weekly_max_pending_fraction) != 1L || !is.numeric(cfg$weekly_max_pending_fraction) ||
+      is.na(cfg$weekly_max_pending_fraction) || cfg$weekly_max_pending_fraction < 0 ||
+      cfg$weekly_max_pending_fraction > 0.1) stop("weekly_max_pending_fraction inválido")
   if (!cfg$timezone %in% OlsonNames()) stop("Zona horaria inválida")
   if (cfg$daily_api_budget > 9000 || cfg$max_api_requests_per_run > cfg$daily_api_budget)
     stop("El presupuesto debe ser <= 9000 solicitudes diarias")
@@ -157,13 +163,14 @@ mp_condition <- function(reason, class = "mp_retryable") {
 }
 # Nunca registrar conditionMessage de httr2, URL ni cuerpo de una respuesta.
 mp_attempt <- function(req) {
-  response <- tryCatch(httr2::req_perform(req), error = function(e) {
-    status <- tryCatch(httr2::resp_status(e$response), error = function(e) NA_integer_)
-    if (!is.na(status)) return(list(reason = paste("HTTP", status),
-      fatal = status %in% c(401L, 403L), retry = status == 429L || status >= 500L))
-    list(reason = "Transporte/timeout", fatal = FALSE, retry = TRUE)
-  })
+  # Capturar el estado HTTP directamente en vez de confundirlo con transporte.
+  req <- httr2::req_error(req, is_error = function(resp) FALSE)
+  response <- tryCatch(httr2::req_perform(req), error = function(e)
+    list(reason = "Transporte/timeout", fatal = FALSE, retry = TRUE))
   if (!inherits(response, "httr2_response")) return(response)
+  status <- httr2::resp_status(response)
+  if (status >= 400L) return(list(reason = paste("HTTP", status),
+    fatal = status %in% c(401L, 403L), retry = status == 429L || status >= 500L))
   tryCatch(list(rows = validate_listing(httr2::resp_body_json(response, simplifyVector = FALSE))),
     error = function(e) list(reason = "Respuesta JSON/listado inválido", fatal = FALSE, retry = TRUE))
 }
@@ -182,7 +189,7 @@ validate_listing <- function(payload) {
 mp_get <- function(query, cfg, budget) {
   req <- httr2::request("https://api.mercadopublico.cl/servicios/v1/publico/licitaciones.json")
   req <- do.call(httr2::req_url_query, c(list(req), query, list(ticket = need_env("MP_TICKET"))))
-  req <- httr2::req_timeout(req, 45)
+  req <- httr2::req_timeout(req, if (identical(query$estado, "activas")) 90 else 45)
   for (attempt in 1:3) {
     if (!budget_available(cfg, budget))
       stop(mp_condition("Presupuesto API agotado", "mp_budget"))
@@ -294,13 +301,11 @@ detail_record <- function(detail, cfg) {
        themes = unname(as.list(match$themes)), matched = match$matched,
        raw_detail = detail, detail_fetched_at = utc_now())
 }
-fetch_details <- function(cfg, budget) {
-  pending <- sb_rows(list(select = "code", detail_fetched_at = "is.null",
-                         order = "last_detail_attempt_at.asc.nullsfirst,first_seen_at.asc,code.asc"),
-                     cap = cfg$max_details_per_run)
+process_detail_rows <- function(pending, cfg, budget, deadline = Inf) {
   failures <- completed <- consecutive <- 0L
   deferred <- FALSE
   for (row in pending) {
+    if (as.numeric(Sys.time()) >= deadline) { deferred <- TRUE; break }
     if (!budget_available(cfg, budget)) { deferred <- TRUE; break }
     before <- budget$used
     detail <- tryCatch(mp_get(list(codigo = row$code), cfg, budget),
@@ -331,8 +336,16 @@ fetch_details <- function(cfg, budget) {
     consecutive <- 0L
   }
   list(failures = failures, completed = completed, deferred = deferred,
-       consecutive = consecutive,
-       pending = length(sb_rows(list(select = "code", detail_fetched_at = "is.null", order = "code.asc"))))
+       consecutive = consecutive)
+}
+fetch_details <- function(cfg, budget) {
+  pending <- sb_rows(list(select = "code", detail_fetched_at = "is.null",
+                         order = "last_detail_attempt_at.asc.nullsfirst,first_seen_at.asc,code.asc"),
+                     cap = cfg$max_details_per_run)
+  result <- process_detail_rows(pending, cfg, budget)
+  result$pending <- length(sb_rows(list(select = "code", detail_fetched_at = "is.null",
+                                        order = "code.asc")))
+  result
 }
 
 oldest_pending_hours <- function() {
@@ -406,13 +419,14 @@ mark_sent <- function(channel, codes) {
   sb_request("mp_tenders", "PATCH", list(code = paste0("in.(", paste(codes, collapse = ","), ")")),
     setNames(list(utc_now()), paste0(channel, "_sent_at")), "return=minimal")
 }
-notify_pending <- function(cfg) {
+notify_pending <- function(cfg, active_codes = NULL) {
   failures <- 0L
   for (channel in names(cfg$channels)) {
     if (!isTRUE(cfg$channels[[channel]])) next
     query <- list(select = "*", matched = "eq.true", order = "first_seen_at.asc,code.asc")
     query[[paste0(channel, "_sent_at")]] <- "is.null"
     rows <- sb_rows(query)
+    if (!is.null(active_codes)) rows <- Filter(function(row) row$code %in% active_codes, rows)
     # Revalidar incluso coincidencias históricas pendientes con las reglas nuevas.
     rows <- Filter(Negate(is.null), lapply(rows, function(row) {
       detail <- row$raw_detail
@@ -454,4 +468,92 @@ run_monitor <- function(cfg = load_config()) {
   status <- if (details$pending > 0L || details$failures > 0L || details$deferred) "partial" else "success"
   invisible(list(status = status, details = details, oldest_pending_hours = age,
                  api_requests = budget$used))
+}
+
+# Modo semanal: la unidad de trabajo es una oportunidad que sigue abierta,
+# no una cola histórica de compras que quizás ya fueron adjudicadas.
+listing_close <- function(row, cfg) {
+  close <- scalar(row$Fechas$FechaCierre, scalar(row$FechaCierre))
+  if (!grepl("^\\d{4}-\\d{2}-\\d{2}[T ]\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?$", close, perl = TRUE))
+    return(as.POSIXct(NA_character_, tz = cfg$timezone))
+  as.POSIXct(gsub("T", " ", substr(close, 1, 19), fixed = TRUE),
+             format = "%Y-%m-%d %H:%M:%S", tz = cfg$timezone)
+}
+weekly_candidates <- function(rows, cfg, now = Sys.time()) {
+  keep <- Filter(function(row) {
+    status <- scalar(row$CodigoEstado)
+    if (nzchar(status) && status != "5") return(FALSE)
+    close <- listing_close(row, cfg)
+    if (!is.na(close) && close <= now) return(FALSE)
+    # Solo descartar títulos ya excluidos por la regla aprobada. La ausencia
+    # de palabras clave positivas NO descarta: pueden aparecer en los ítems.
+    if (matches_any(cfg$exclude_title, normalize_text(scalar(row$Nombre)))) return(FALSE)
+    buyer <- row$Comprador %||% list()
+    if (nzchar(scalar(buyer$NombreOrganismo)) && !institution_match(buyer, cfg)$eligible)
+      return(FALSE)
+    TRUE
+  }, rows)
+  codes <- vapply(keep, function(row) scalar(row$CodigoExterno), character(1))
+  keep[!duplicated(codes)]
+}
+weekly_pending <- function(candidates) {
+  if (!length(candidates)) return(list())
+  codes <- vapply(candidates, function(row) scalar(row$CodigoExterno), character(1))
+  # Paginación por grupos de códigos, no por la cola de todo el historial.
+  pending <- unlist(lapply(split_batches(codes, 100), function(batch)
+    sb_rows(list(select = "code", detail_fetched_at = "is.null",
+                 code = paste0("in.(", paste(batch, collapse = ","), ")"),
+                 order = "code.asc"))), recursive = FALSE)
+  # Mantener primero los títulos que parecen relevantes, pero revisar también
+  # los ambiguos para no perder oportunidades detectables solo en los ítems.
+  order_codes <- vapply(candidates, function(row) scalar(row$CodigoExterno), character(1))
+  pending[order(match(vapply(pending, function(row) scalar(row$code), character(1)), order_codes))]
+}
+prioritize_candidates <- function(rows, cfg) {
+  ranks <- vapply(rows, function(row) {
+    title <- normalize_text(scalar(row$Nombre))
+    themes <- names(cfg$themes)[vapply(cfg$themes, matches_any, logical(1), text = title)]
+    match(theme_priority(themes, cfg), c("ninguna", "media", "alta", "muy_alta"))
+  }, integer(1))
+  rows[order(-ranks, seq_along(rows))]
+}
+weekly_status <- function(details, initial, notification_failures, cfg) {
+  # Unos pocos detalles individuales no deben invalidar toda la consulta.
+  # El denominador son los detalles nuevos/pendientes de ESTA semana.
+  tolerance <- max(3L, floor(initial * cfg$weekly_max_pending_fraction))
+  if (notification_failures > 0L ||
+      details$consecutive >= cfg$max_consecutive_detail_failures ||
+      details$pending > tolerance) return("failure")
+  if (details$pending > 0L || details$deferred) "partial" else "success"
+}
+run_weekly_monitor <- function(cfg = load_config()) {
+  validate_credentials(cfg)
+  budget <- reserve_budget(cfg, chile_today(cfg))
+  deadline <- as.numeric(Sys.time()) + cfg$weekly_max_minutes * 60
+  # Si la instantánea activa falla, NO se envían alertas históricas ni se
+  # reintentan compras cerradas. Error real para que Actions pueda detenerse.
+  snapshot <- tryCatch(mp_get(list(estado = "activas"), cfg, budget),
+    mp_retryable = function(e) { release_budget(budget); stop(e) },
+    mp_budget = function(e) { release_budget(budget); stop(e) },
+    mp_fatal = function(e) { release_budget(budget); stop(e) })
+  candidates <- prioritize_candidates(weekly_candidates(snapshot, cfg), cfg)
+  enqueue(candidates)
+  pending <- weekly_pending(candidates)
+  count <- length(pending)
+  details <- process_detail_rows(head(pending, cfg$max_details_per_run), cfg, budget, deadline)
+  details$pending <- count - details$completed
+  if (count > cfg$max_details_per_run) details$deferred <- TRUE
+  # Excluir también cierres ocurridos mientras se descargaban los detalles.
+  active_codes <- vapply(weekly_candidates(snapshot, cfg), function(row)
+    scalar(row$CodigoExterno), character(1))
+  notification_failures <- notify_pending(cfg, active_codes)
+  release_budget(budget)
+  status <- weekly_status(details, count, notification_failures, cfg)
+  message("Activas: ", length(snapshot), "; candidatas: ", length(candidates),
+          "; detalles requeridos: ", count, "; completados: ", details$completed,
+          "; pendientes activos: ", details$pending, "; fallos de detalle: ", details$failures,
+          "; fallos de notificación: ", notification_failures, "; solicitudes API: ", budget$used)
+  invisible(list(status = status, details = details, active = length(snapshot),
+                 candidates = length(candidates), required_details = count,
+                 notification_failures = notification_failures, api_requests = budget$used))
 }

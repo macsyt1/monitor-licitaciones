@@ -185,3 +185,114 @@ testthat::test_that("API reintenta errores transitorios y no filtra credenciales
     testthat::expect_equal(budget$used, 3L)
   })
 })
+
+testthat::test_that("Instantánea semanal descarta cierres, estados y exclusiones explícitas", {
+  make <- function(code, title, state = 5, close = "2030-01-08T12:00:00", buyer = NULL)
+    list(CodigoExterno = code, Nombre = title, CodigoEstado = state, FechaCierre = close, Comprador = buyer)
+  rows <- list(make("A", "Servicio de asesoría"),
+               make("B", "Evaluación de impacto"),
+               make("C", "Estadística", close = "2029-12-30T12:00:00"),
+               make("D", "Encuestas", state = 8),
+               make("E", "Compra de computadores"),
+               make("F", "Encuestas", buyer = list(NombreOrganismo = "Instituto Nacional de Estadísticas")),
+               make("G", "Servicio de evaluación", close = NULL),
+               make("B", "Evaluación de impacto"))
+  now <- as.POSIXct("2030-01-01 10:00:00", tz = cfg$timezone)
+  candidates <- weekly_candidates(rows, cfg, now)
+  testthat::expect_equal(vapply(candidates, function(row) row$CodigoExterno, ""), c("A", "B", "G"))
+  ranked <- prioritize_candidates(candidates, cfg)
+  testthat::expect_identical(ranked[[1]]$CodigoExterno, "B")
+  testthat::expect_length(weekly_candidates(list(), cfg, now), 0)
+  testthat::expect_length(prioritize_candidates(list(), cfg), 0)
+})
+testthat::test_that("Los detalles semanales se limitan a códigos activos y al orden de prioridad", {
+  candidates <- list(list(CodigoExterno = "B"), list(CodigoExterno = "A"))
+  with_monitor_mocks(list(sb_rows = function(query, cap = Inf) {
+    testthat::expect_identical(query$detail_fetched_at, "is.null")
+    testthat::expect_identical(query$code, "in.(B,A)")
+    list(list(code = "A"), list(code = "B"))
+  }), {
+    testthat::expect_identical(vapply(weekly_pending(candidates), function(row) row$code, ""),
+      c("B", "A"))
+    testthat::expect_length(weekly_pending(list()), 0)
+  })
+})
+testthat::test_that("Cobertura semanal diferencia incidentes aislados de fallos críticos", {
+  details <- list(pending = 0, consecutive = 0, deferred = FALSE)
+  testthat::expect_identical(weekly_status(details, 100, 0, cfg), "success")
+  details$pending <- 5
+  testthat::expect_identical(weekly_status(details, 100, 0, cfg), "partial")
+  details$pending <- 6
+  testthat::expect_identical(weekly_status(details, 100, 0, cfg), "failure")
+  details$pending <- 1
+  details$consecutive <- 10
+  testthat::expect_identical(weekly_status(details, 100, 0, cfg), "failure")
+  details$consecutive <- 0
+  testthat::expect_identical(weekly_status(details, 100, 1, cfg), "failure")
+})
+testthat::test_that("Modo semanal no reintenta históricos ni alerta si falla el listado", {
+  row <- list(CodigoExterno = "LIVE", Nombre = "Evaluación de impacto", CodigoEstado = 5,
+              FechaCierre = "2099-01-01T10:00:00")
+  b <- new.env()
+  b$used <- 1L
+  saved <- notified <- NULL
+  released <- 0L
+  mocks <- list(
+    validate_credentials = function(...) NULL,
+    reserve_budget = function(...) b,
+    mp_get = function(query, ...) {
+      testthat::expect_identical(query, list(estado = "activas"))
+      list(row)
+    },
+    enqueue = function(rows) saved <<- rows,
+    weekly_pending = function(candidates) {
+      testthat::expect_identical(candidates, list(row))
+      list(list(code = "LIVE"))
+    },
+    process_detail_rows = function(pending, cfg, budget, deadline) {
+      testthat::expect_identical(pending, list(list(code = "LIVE")))
+      testthat::expect_true(deadline > as.numeric(Sys.time()))
+      list(completed = 1L, failures = 0L, deferred = FALSE, consecutive = 0L)
+    },
+    notify_pending = function(cfg, active_codes) { notified <<- active_codes; 0L },
+    release_budget = function(...) released <<- released + 1L
+  )
+  with_monitor_mocks(mocks, {
+    result <- suppressMessages(run_weekly_monitor(cfg))
+    testthat::expect_identical(result$status, "success")
+    testthat::expect_identical(saved, list(row))
+    testthat::expect_identical(notified, "LIVE")
+    testthat::expect_equal(released, 1L)
+  })
+  mocks$mp_get <- function(...) stop(mp_condition("HTTP 503"))
+  mocks$enqueue <- mocks$notify_pending <- function(...) stop("No debe procesar")
+  with_monitor_mocks(mocks, {
+    testthat::expect_error(run_weekly_monitor(cfg), "HTTP 503", class = "mp_retryable")
+    testthat::expect_equal(released, 2L)
+  })
+})
+testthat::test_that("Un plazo de descarga vencido no consume peticiones", {
+  with_monitor_mocks(list(budget_available = function(...) stop("No debe consultar")), {
+    result <- process_detail_rows(list(list(code = "LIVE")), cfg, new.env(), deadline = 0)
+    testthat::expect_true(result$deferred)
+    testthat::expect_equal(result$completed, 0L)
+  })
+})
+testthat::test_that("Notificaciones semanales no usan códigos fuera del listado activo", {
+  detail <- fixtures[[2]]
+  detail$Estado <- "Publicada"
+  detail$CodigoEstado <- 5
+  detail$Fechas <- list(FechaCierre = "2099-01-01T10:00:00")
+  row <- c(list(code = "LIVE"), detail_record(detail, cfg))
+  sent <- character()
+  with_monitor_mocks(list(
+    sb_rows = function(...) list(row),
+    send_ntfy = function(row) sent <<- c(sent, row$code),
+    mark_sent = function(...) NULL
+  ), {
+    testthat::expect_equal(notify_pending(cfg, active_codes = character()), 0L)
+    testthat::expect_length(sent, 0L)
+    testthat::expect_equal(notify_pending(cfg, active_codes = "LIVE"), 0L)
+    testthat::expect_identical(sent, "LIVE")
+  })
+})
