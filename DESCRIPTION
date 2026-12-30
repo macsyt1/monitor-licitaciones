@@ -1,8 +1,8 @@
 Package: monitorlicitaciones
 Title: Monitor Personal de Licitaciones de Mercado Publico
-Version: 0.3.0
+Version: 0.4.0
 Authors@R: person("Maximiliano", "Romero", role = c("aut", "cre"), email = "configure@example.org")
-Description: Consultas diarias, filtros tematicos y alertas mediante ntfy y SMTP.
+Description: Consultas semanales, filtros tematicos y alertas mediante ntfy y SMTP.
 License: MIT
 Encoding: UTF-8
 Imports: httr2, jsonlite, yaml, stringi, curl
