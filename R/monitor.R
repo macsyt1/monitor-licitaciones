@@ -507,7 +507,7 @@ weekly_pending <- function(candidates) {
   # Mantener primero los títulos que parecen relevantes, pero revisar también
   # los ambiguos para no perder oportunidades detectables solo en los ítems.
   order_codes <- vapply(candidates, function(row) scalar(row$CodigoExterno), character(1))
-  pending[order(match(vapply(pending, function(row) scalar(row$code), character(1)), order_codes))]
+  unname(pending[order(match(vapply(pending, function(row) scalar(row$code), character(1)), order_codes))])
 }
 prioritize_candidates <- function(rows, cfg) {
   ranks <- vapply(rows, function(row) {
